@@ -1,7 +1,7 @@
 {
   "hosting": {
     "site": "diary-4c95d",
-    "public": "build",
+    "public": "build-encrypted",
     "ignore": [
       "firebase.json",
       "**/.*",

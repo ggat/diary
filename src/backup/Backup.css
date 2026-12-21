@@ -1,0 +1,71 @@
+.backup-tool {
+    font-family: system-ui, sans-serif;
+}
+
+.backup-tool .gate {
+    max-width: 540px;
+    margin: 4vh auto;
+}
+
+.backup-tool .eyebrow {
+    color: #12614c;
+    font: 650 12px system-ui, sans-serif;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    margin-bottom: 24px;
+}
+
+.backup-tool h1 {
+    font: 600 clamp(26px, 5vw, 34px)/1.15 Georgia, serif;
+}
+
+.backup-tool .step-line {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 28px;
+    font-size: 12px;
+    color: #596c65;
+}
+
+.backup-tool .step-line span {
+    border-top: 3px solid #dbe7e2;
+    flex: 1;
+    padding-top: 6px;
+}
+
+.backup-tool .step-line [aria-current] {
+    color: var(--ink);
+    border-color: #12816b;
+    font-weight: bold;
+}
+
+.backup-tool .paper button.primary {
+    background-color: var(--ink);
+    color: white;
+    font-weight: 600;
+    width: 100%;
+}
+
+.backup-tool .paper button.link {
+    padding: 6px 0;
+    border: none;
+    font-size: 14px;
+}
+
+.backup-tool footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-top: 24px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+}
+
+.backup-tool footer button, .backup-tool .paper .hint, .backup-tool small {
+    font-size: 13px;
+}
+
+.backup-tool .paper .problem {
+    color: #9d312f;
+}

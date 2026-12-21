@@ -1,49 +1,36 @@
-import { useCallback, useContext, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import DBContext from "../contexts/DBContext";
 import { collection, getDocs, limit, orderBy, query, startAfter } from "firebase/firestore";
-
-const LOAD_LIMIT = 5;
 
 export default function usePaginatedCardList({ skip }) {
     const db = useContext(DBContext);
     const [entries, setEntries] = useState([]);
     const [loading, setLoading] = useState(false);
-    const nextQuery = useRef(query(
-        collection(db, "days"),
-        orderBy("day", "desc"),
-        limit(10)
-    ));
+    const [failed, setFailed] = useState(false);
+    const [hasMore, setHasMore] = useState(true);
+    const pending = useRef(false);
+    const cursor = useRef(null);
 
-    const loadMore = useCallback(() => {
-        if(!nextQuery.current) {
-            return;
-        }
+    const loadMore = useCallback(async () => {
+        if (skip || pending.current || !hasMore) return;
+        pending.current = true;
         setLoading(true);
-        getDocs(nextQuery.current).then((snapshot) => {
-            const entries = [];
-            snapshot.forEach((doc) => {
-                entries.push(doc.data());
-            });
-            setEntries((prevLoadedEntries) => ([...prevLoadedEntries, ...entries]));
-            if(entries.length) {
-                nextQuery.current = query(
-                    collection(db, "days"),
-                    orderBy("day", "desc"),
-                    startAfter(entries[entries.length - 1].day),
-                    limit(LOAD_LIMIT)
-                );
-            } else {
-                nextQuery.current = null;
-            }
+        setFailed(false);
+        try {
+            const page = cursor.current ? [startAfter(cursor.current), limit(5)] : [limit(10)];
+            const result = await getDocs(query(collection(db, "days"), orderBy("day", "desc"), ...page));
+            const items = result.docs.map((item) => item.data());
+            cursor.current = result.docs[result.docs.length - 1];
+            setEntries((prev) => [...prev, ...items]);
+            setHasMore(!result.empty);
+        } catch {
+            setFailed(true);
+        } finally {
+            pending.current = false;
             setLoading(false);
-        }).catch((e) => {
-            console.log('catch', e)
-        });
-    }, [nextQuery, db]);
+        }
+    }, [skip, db, hasMore]);
 
-    if (!skip && !entries.length && !loading) {
-        loadMore();
-    }
-
-    return { entries, loadMore, loading };
+    useEffect(() => { loadMore(); }, [loadMore]);
+    return { entries, loading, failed, loadMore: hasMore ? loadMore : null };
 }

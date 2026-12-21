@@ -1,89 +1,29 @@
-import "./Card.css";
-import React, { useCallback, useContext, useMemo, useState } from "react";
+import { useContext, useMemo, useRef, useState } from "react";
 import { doc, setDoc } from "firebase/firestore";
 import { debounce } from "./utils/debounce";
 import DBContext from "./contexts/DBContext";
 import CurrentDayContext from "./contexts/CurrentDayContext";
-import ReactTextareaAutosize from "react-textarea-autosize";
+import EntryCard from "./EntryCard";
 
+// Legacy writer only. The encrypted editor passes its own handler to EntryCard.
 export default function Card({ entry }) {
-    const [isDirty, setIsDirty] = useState(false);
-    const [isPristine, setIsPristine] = useState(true);
     const db = useContext(DBContext);
-    const currentDay = useContext(CurrentDayContext);
-    const status = useMemo(() => {
-        if (isDirty) {
-            return {
-                text: "Unsaved...",
-                color: "red",
-            };
-        } else if (isPristine) {
-            return {
-                text: " ",
-                color: "",
-            };
-        } else {
-            return {
-                text: "Saved",
-                color: "green",
-            };
+    const today = useContext(CurrentDayContext);
+    const revision = useRef(0);
+    const [status, setStatus] = useState({ text: " " });
+    const save = useMemo(() => debounce(async (content, edit) => {
+        try {
+            await setDoc(doc(db, "days", String(entry.day)), { day: entry.day, content });
+            if (edit === revision.current) setStatus({ text: "Saved", color: "green" });
+        } catch {
+            if (edit === revision.current) setStatus({ text: "Save failed. Keep this tab open.", color: "red" });
         }
-    }, [isDirty, isPristine]);
+    }, 4000), [db, entry.day]);
 
-    const setDocInDB = useCallback(
-        async (value) => {
-            await setDoc(doc(db, "days", String(entry.day)), {
-                day: entry.day,
-                content: value,
-            });
-        },
-        [db, entry.day]
-    );
-
-    const debouncedSetDoc = useMemo(
-        () =>
-            debounce((e) => {
-                setDocInDB(e.target.value).finally(() => {
-                    setIsDirty(false);
-                });
-            }, 4000),
-        [setDocInDB]
-    );
-
-    const hangleChange = useCallback(
-        (e) => {
-            setIsPristine(false);
-            setIsDirty(true);
-            debouncedSetDoc(e);
-        },
-        [debouncedSetDoc]
-    );
-
-    const disabled = useMemo(() => entry.day < currentDay - 3, [entry.day, currentDay])
-
-    if(disabled && !entry.content && entry.day !== currentDay) {
-        return <div className="pass">-</div>
+    function handleChange(event) {
+        setStatus({ text: "Unsaved...", color: "red" });
+        save(event.target.value, ++revision.current);
     }
 
-    return (
-        <div className="card" key={entry.day}>
-            {
-                <div className="status" style={{ color: status.color }}>
-                    {status.text}
-                </div>
-            }
-            <div
-                className={`title ${entry.day === currentDay ? "current" : ""}`}
-            >
-                <h2>{entry.dateString}</h2>
-                <h3 title={`Day ${entry.day}`}>{entry.day}</h3>
-            </div>
-            <ReactTextareaAutosize
-                className="content"
-                disabled={disabled}
-                onChange={hangleChange}
-                defaultValue={entry.content}
-            />
-        </div>
-    );
+    return <EntryCard entry={entry} today={today} status={status} onChange={handleChange} />;
 }
