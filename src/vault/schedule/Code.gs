@@ -7,6 +7,7 @@ const fileFields = 'id,name,parents,ownedByMe,shared,trashed,mimeType,appPropert
 
 // Run once. The first successful backup covers this month, including on a reinstall.
 function install() {
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
   run_('install');
 }
 

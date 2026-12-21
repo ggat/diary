@@ -54,8 +54,9 @@ function Setup({ schedule, snapshot }) {
                 <li>Replace all of Code.gs with this script and save.
                     <CopyButton name="Code.gs" value={code} />
                 </li>
-                <li>Select <strong>install</strong>, click Run and approve the permissions. Return here and
-                    select Check status. To pause later, run <strong>stop</strong> in the same project.</li>
+                <li>Select <strong>install</strong> and click Run. Review and grant all requested permissions.
+                    If you missed a permission, run <strong>install</strong> again in the same project.</li>
+                <li>Return here and select Check status. To pause later, run <strong>stop</strong> in the same project.</li>
             </ol>
             <p>The first copy runs immediately, then on the first of each month around 3 am ({zone}).
                 The Private Diary folder keeps the latest 12 monthly files and the first copy of each year.

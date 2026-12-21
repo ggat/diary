@@ -80,6 +80,11 @@ function simulate() {
         update: (data, id) => Object.assign(files.get(id), data),
     } };
     const ScriptApp = {
+        AuthMode: { FULL: "FULL" },
+        requireAllScopes(mode) {
+            if (mode !== this.AuthMode.FULL) throw new Error("Unexpected authorization mode");
+            if (state.missingConsent) throw new Error("Authorization prompt");
+        },
         getOAuthToken: () => "synthetic-token",
         getProjectTriggers: () => triggers,
         deleteTrigger: t => triggers.splice(triggers.indexOf(t), 1),
@@ -109,6 +114,21 @@ function simulate() {
     });
     return { api, state, copies: () => Array.from(files.values()).filter(f => f.bytes && !f.trashed) };
 }
+
+test("missing consent prompts before setup and install can be retried after approval", () => {
+    const { api, state, copies } = simulate();
+    state.missingConsent = true;
+    expect(api.install).toThrow("Authorization prompt");
+    expect(state.triggers).toHaveLength(0);
+    expect(state.files.size).toBe(0);
+    expect(state.writes).toHaveLength(0);
+
+    state.missingConsent = false;
+    api.install();
+    expect(state.triggers).toHaveLength(1);
+    expect(copies()).toHaveLength(1);
+    expect(state.status.state.stringValue).toBe("active");
+});
 
 test("installation creates one monthly trigger, a restorable file and only a status write", async () => {
     const { api, state, copies } = simulate();
