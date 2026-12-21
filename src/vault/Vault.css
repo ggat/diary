@@ -1,0 +1,247 @@
+.private-diary {
+    --ink: #115e4c;
+    --line: #d1ddd7;
+    min-height: 100vh;
+    padding: 24px 16px;
+    color: #213b34;
+}
+
+.private-diary .preview-note {
+    text-align: center;
+    font: 500 13px/1.6 system-ui, sans-serif;
+    color: #566b63;
+    margin-bottom: 36px;
+}
+
+.private-diary .paper {
+    background: white;
+    border: 1px solid #e4e8e4;
+    border-radius: 16px;
+    box-shadow: 0 8px 32px #2147380a;
+    padding: clamp(20px, 5vw, 40px);
+}
+
+.private-diary .gate {
+    margin: 6vh auto;
+    max-width: 475px;
+}
+
+.private-diary h1 {
+    margin: 0 auto 0 0;
+    color: var(--ink);
+    line-height: 1.2;
+    font-size: clamp(26px, 5vw, 32px);
+    font-weight: normal;
+}
+
+.private-diary p {
+    font-family: system-ui, sans-serif;
+    font-size: 15px;
+    color: #54645f;
+}
+
+.private-diary fieldset {
+    padding: 0;
+    margin: 0;
+    border: none;
+    min-width: 0;
+}
+
+.private-diary label {
+    display: block;
+    margin: 18px 0 8px;
+}
+
+.private-diary .paper :is(input, select, button) {
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: white;
+    font: inherit;
+    color: var(--ink);
+    max-width: 100%;
+}
+
+.private-diary label :is(input, select) {
+    width: 100%;
+    margin-top: 6px;
+    font-family: system-ui, sans-serif;
+}
+
+.private-diary :focus-visible {
+    outline: 2px solid #10b990;
+    outline-offset: 3px;
+}
+
+.private-diary .paper button {
+    cursor: pointer;
+}
+
+.private-diary .primary {
+    background: var(--ink);
+    color: white;
+    flex-grow: 1;
+}
+
+.private-diary .paper button:hover:enabled {
+    border-color: #0d7a5f;
+    background: #e5f9f0;
+    color: var(--ink);
+}
+
+.private-diary .paper :disabled {
+    cursor: wait;
+    opacity: .65;
+}
+
+.private-diary .link {
+    border: none;
+    text-decoration: underline;
+    padding-left: 0;
+    margin-top: 12px;
+}
+
+.private-diary .actions {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+.private-diary form .actions {
+    margin-top: 22px;
+}
+
+.private-diary .unlock-form .actions {
+    margin-top: 16px;
+}
+
+.private-diary .unlock-form button.primary {
+    width: 100%;
+    min-height: 56px;
+    background: var(--ink);
+    border-color: var(--ink);
+    color: white;
+    font-size: 19px;
+}
+
+.private-diary .unlock-form button.primary:hover:enabled {
+    background: #0c4c3d;
+    border-color: #0c4c3d;
+    color: white;
+}
+
+.private-diary .unlock-options {
+    margin-top: 12px;
+    text-align: center;
+}
+
+.private-diary .unlock-options button {
+    min-height: 44px;
+    border: none;
+    background: transparent;
+    color: #506860;
+    font: 500 14px/1.5 system-ui, sans-serif;
+}
+
+.private-diary .unlock-options [aria-expanded]::after {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin: 0 0 3px 10px;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+}
+
+.private-diary .unlock-options [aria-expanded="true"]::after {
+    margin-bottom: 0;
+    transform: rotate(225deg);
+}
+
+.private-diary .unlock-links {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+}
+
+.private-diary .options {
+    display: grid;
+    gap: 10px;
+    margin: 24px 0;
+}
+
+.private-diary .drive-backup {
+    margin-top: 24px;
+    padding: 18px;
+    border-radius: 12px;
+    background: #f0f7f4;
+}
+
+.private-diary .drive-backup h2 {
+    color: var(--ink);
+    font-size: 21px;
+    font-weight: normal;
+    margin: 0;
+}
+
+.private-diary .drive-backup p {
+    margin: 6px 0 14px;
+}
+
+.private-diary .drive-backup p:last-child {
+    margin: 14px 0 0;
+}
+
+.private-diary .drive-backup a {
+    color: var(--ink);
+}
+
+.private-diary .drive-backup button.primary {
+    background: var(--ink);
+    color: white;
+}
+
+.private-diary .monthly-backup {
+    border-top: 1px solid var(--line);
+    margin-top: 18px;
+    padding-top: 14px;
+}
+
+.private-diary .monthly-backup h3 {
+    font-weight: normal;
+    margin: 0;
+    color: var(--ink);
+}
+
+.private-diary .schedule-setup {
+    font: 15px/1.55 system-ui, sans-serif;
+    overflow-wrap: anywhere;
+    margin-top: 16px;
+}
+
+.private-diary .schedule-setup ol {
+    padding-left: 20px;
+}
+
+.private-diary .schedule-setup li {
+    margin-bottom: 12px;
+}
+
+.private-diary .schedule-setup button {
+    display: block;
+    margin-top: 8px;
+}
+
+.private-diary .schedule-setup textarea {
+    width: 100%;
+    min-height: 100px;
+}
+
+.private-diary .problem, .private-diary .problem p {
+    color: #a43025;
+}

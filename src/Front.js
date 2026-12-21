@@ -1,76 +1,70 @@
 import "./Front.css";
-import { useContext, useEffect, useMemo } from "react";
-import { dayToDateTimeObj, toDateString } from "./utils/day-to-date-time-obj";
-import { tsToDays } from "./utils/current-day";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import AuthContext from "./contexts/AuthContext";
 import firebase from "firebase/compat/app";
-import { ui } from "./bootstrap";
-import Skull from "./icons/Skull";
+import { auth as firebaseAuth, ui } from "./bootstrap";
+import { ownerEmail } from "./firebaseConfig";
 import SignInAnimation from "./SignInAnimation";
-import Card from "./Card";
 import DBContext from "./contexts/DBContext";
-import CurrentDayContext from "./contexts/CurrentDayContext";
+import Timeline from "./Timeline";
+import Card from "./Card";
 import usePaginatedCardList from "./hooks/usePaginatedCardList";
-import useDetectScrollToBottom from "./hooks/useDetectScrollToBottom";
+import { exportDays } from "./utils/export-days";
+import Vault from "./vault/Vault";
+import { firestoreStore } from "./vault/firestoreStore";
 
-function Front() {
-    const { user, auth, isLoading: isAuthLoading } = useContext(AuthContext);
+function ExistingDiary({ user, signOut }) {
     const db = useContext(DBContext);
-    const currentDay = useContext(CurrentDayContext);
+    const [isExporting, setIsExporting] = useState(false);
+    const [exportError, setExportError] = useState("");
+    const { entries, loadMore, loading, failed } = usePaginatedCardList({ skip: false });
 
-    // Header stuff
-    const totalDays = useMemo(() => {
-        // 72 Georgian average lifetime
-        return 365 * 72;
-    }, []);
-    const daysPassed = useMemo(() => {
-        return currentDay - tsToDays(629775360000);
-    }, [currentDay]);
-    const daysLeft = useMemo(() => {
-        return totalDays - daysPassed;
-    }, [daysPassed, totalDays]);
+    const handleExport = useCallback(async () => {
+        setIsExporting(true);
+        setExportError("");
 
-    const { entries, loadMore, loading } = usePaginatedCardList(isAuthLoading || !user);
-
-    useDetectScrollToBottom(loadMore);
-
-    // Header stuff end
-    const list = useMemo(() => {
-        const mapForUI = ({ day, content }) => ({
-            type: "entry",
-            day,
-            dateString: toDateString(dayToDateTimeObj(day)),
-            content,
-        });
-
-        const res = [];
-        const earliestLoadedDayNum = entries[entries.length - 1]?.day;
-        let skipCount = 0;
-        let skipStartDay = null;
-
-        for (let i = currentDay; i >= earliestLoadedDayNum && entries.length; i--) {
-            const dayEntry = entries.find((entry) => entry.day === i);
-            const isEditable = i >= currentDay - 3 || i === currentDay;
-
-            if (!dayEntry?.content && !isEditable) {
-                if (skipCount === 0) skipStartDay = i;
-                skipCount++;
-            } else {
-                if (skipCount > 0) {
-                    res.push({ type: "gap", count: skipCount, fromDay: skipStartDay });
-                    skipCount = 0;
-                }
-                const day = mapForUI(dayEntry ? dayEntry : { day: i });
-                res.push(day);
-            }
+        try {
+            await exportDays(db);
+        } catch {
+            setExportError("Export failed. Please try again.");
+        } finally {
+            setIsExporting(false);
         }
-        if (skipCount > 0) {
-            res.push({ type: "gap", count: skipCount, fromDay: skipStartDay });
-        }
+    }, [db]);
 
-        return res;
-    }, [entries, currentDay]);
+    return (
+        <Timeline author={user.email} signOut={signOut} entries={entries}
+            ready={entries.length > 0} loading={loading} loadMore={loadMore} notice={failed ? "Loading failed. Try Load More again." : exportError}
+            actions={<button className="export-button" disabled={isExporting} onClick={handleExport}>
+                {isExporting ? "Exporting..." : "Export"}
+            </button>}>
+            {(entry) => <Card key={entry.day} entry={entry} />}
+        </Timeline>
+    );
+}
 
+// Ask for per-file access only on a manual backup, without switching the diary account.
+async function authorizeDrive(user) {
+    const provider = new firebase.auth.GoogleAuthProvider();
+    provider.addScope("https://www.googleapis.com/auth/drive.file");
+    provider.setCustomParameters({ login_hint: user.email });
+    const result = await user.reauthenticateWithPopup(provider);
+    if (result.user?.uid !== user.uid || !result.user.emailVerified || result.user.email !== ownerEmail ||
+        firebaseAuth.currentUser?.uid !== user.uid || !result.credential?.accessToken) {
+        throw new Error("Drive authorization failed");
+    }
+    return result.credential.accessToken;
+}
+
+function EncryptedDiary({ user, signOut }) {
+    const db = useContext(DBContext);
+    const store = useMemo(() => firestoreStore(db, user.uid), [db, user.uid]);
+    return <Vault store={store} author={user.email} signOut={signOut}
+        authorizeDrive={() => authorizeDrive(user)} />;
+}
+
+export default function Front() {
+    const { user, auth, isLoading: isAuthLoading } = useContext(AuthContext);
     useEffect(() => {
         if (!isAuthLoading && !user) {
             ui.start("#firebaseui-auth-container", {
@@ -118,7 +112,7 @@ function Front() {
         );
     }
 
-    if (user && user.email !== "g.gatenashvili@gmail.com") {
+    if (!user.emailVerified || user.email !== ownerEmail) {
         return (
             <div className="auth-error-page">
                 <p>Authenticated user has no rights to see the content.</p>
@@ -129,49 +123,7 @@ function Front() {
         );
     }
 
-    console.log('loading', loading)
-
-    return (
-        <div className="container">
-            <div className="header">
-                <div className="header-top">
-                    <button className="skull-button" onClick={() => auth.signOut()}>
-                        <Skull />
-                    </button>
-                    <div className="author">
-                        <div>{user?.email}</div>
-                    </div>
-                </div>
-                <div className="progress">
-                    <div className="progress-numbers">
-                        <div>{daysPassed}</div>
-                        <div>{daysLeft}</div>
-                    </div>
-                    <div
-                        className="progress-inner"
-                        style={{
-                            width: `${(daysPassed / totalDays) * 100}%`,
-                        }}
-                    ></div>
-                </div>
-            </div>
-            {loading && <div className="loading-indicator">Loading...</div>}
-            <div className="list">
-                {list.map((item) =>
-                    item.type === "gap" ? (
-                        <div className="gap-indicator" key={`gap-${item.fromDay}`}>
-                            <div className="gap-line"></div>
-                            <span>{item.count} {item.count === 1 ? "day" : "days"} skipped</span>
-                            <div className="gap-line"></div>
-                        </div>
-                    ) : (
-                        <Card key={item.day} entry={item} db={db} />
-                    )
-                )}
-            </div>
-            <button className="load-more-btn" onClick={() => loadMore()}>Load More...</button>
-        </div>
-    );
+    const legacy = process.env.NODE_ENV === "development" && process.env.REACT_APP_ENCRYPTED_DIARY === "false";
+    const Diary = legacy ? ExistingDiary : EncryptedDiary;
+    return <Diary key={user.uid} user={user} signOut={() => auth.signOut()} />;
 }
-
-export default Front;

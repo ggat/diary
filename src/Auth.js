@@ -7,7 +7,7 @@ export default function Auth({ children }) {
     const [isLoading, setIsLoading] = useState(true);
 
     useEffect(() => {
-        auth.onAuthStateChanged((user) => {
+        return auth.onAuthStateChanged((user) => {
             setIsLoading(false);
             setUser(user);
         });
