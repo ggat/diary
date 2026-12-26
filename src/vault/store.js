@@ -12,6 +12,10 @@ export function localStore(name = "diary-encrypted-preview-v1") {
         async close() {
             (await db).close();
         },
+        async exists() {
+            const count = await (await db).count("vaults", "current");
+            return count > 0;
+        },
         async read() {
             return (await db).get("vaults", "current");
         },

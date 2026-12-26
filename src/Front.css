@@ -430,6 +430,14 @@
 }
 
 /* Subtitle */
+.sign-in-page .emergency-reminder {
+    max-width: 30ch;
+    margin: 0 0 24px;
+    color: #d4f5ec;
+    font: 500 1rem/1.5 system-ui, sans-serif;
+    text-align: center;
+}
+
 .cyber-subtitle {
     font-family: "Major Mono Display", monospace;
     color: rgba(14, 144, 118, 0.5);

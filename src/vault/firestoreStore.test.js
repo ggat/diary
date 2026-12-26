@@ -84,8 +84,10 @@ suite("isolated Firestore vault", () => {
     });
 
     test("new entries, edits, password changes and conflict protection across sessions", async () => {
+        expect(await store.exists()).toBe(false);
         expect(await store.read()).toBeUndefined();
         await store.commit(undefined, empty);
+        expect(await store.exists()).toBe(true);
         const next = await saveDay(empty, key, 11, "synthetic entry");
         await store.commit(empty, next);
         const other = firestoreStore(env.authenticatedContext(uid, claims).firestore(), uid);

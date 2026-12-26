@@ -12,6 +12,7 @@ import usePaginatedCardList from "./hooks/usePaginatedCardList";
 import { exportDays } from "./utils/export-days";
 import Vault from "./vault/Vault";
 import { firestoreStore } from "./vault/firestoreStore";
+import { useEmergencyBackups } from "./vault/useEmergencyBackups";
 
 function ExistingDiary({ user, signOut }) {
     const db = useContext(DBContext);
@@ -56,15 +57,16 @@ async function authorizeDrive(user) {
     return result.credential.accessToken;
 }
 
-function EncryptedDiary({ user, signOut }) {
+function EncryptedDiary({ user, signOut, emergency }) {
     const db = useContext(DBContext);
     const store = useMemo(() => firestoreStore(db, user.uid), [db, user.uid]);
-    return <Vault store={store} author={user.email} signOut={signOut}
+    return <Vault store={store} author={user.email} signOut={signOut} emergency={emergency}
         authorizeDrive={() => authorizeDrive(user)} />;
 }
 
 export default function Front() {
     const { user, auth, isLoading: isAuthLoading } = useContext(AuthContext);
+    const emergency = useEmergencyBackups(user?.uid);
     useEffect(() => {
         if (!isAuthLoading && !user) {
             ui.start("#firebaseui-auth-container", {
@@ -106,6 +108,11 @@ export default function Front() {
                     <p className="cyber-subtitle">
                         <span className="blink">&gt;</span> authenticate to continue_
                     </p>
+                    {emergency.pending && (
+                        <p className="emergency-reminder" role="alert">
+                            Keep this tab open. Sign back in with the same account to save your emergency backups.
+                        </p>
+                    )}
                     <div id="firebaseui-auth-container"></div>
                 </div>
             </div>
@@ -125,5 +132,5 @@ export default function Front() {
 
     const legacy = process.env.NODE_ENV === "development" && process.env.REACT_APP_ENCRYPTED_DIARY === "false";
     const Diary = legacy ? ExistingDiary : EncryptedDiary;
-    return <Diary key={user.uid} user={user} signOut={() => auth.signOut()} />;
+    return <Diary key={user.uid} user={user} signOut={() => auth.signOut()} emergency={emergency} />;
 }

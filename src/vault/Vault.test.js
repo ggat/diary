@@ -17,9 +17,27 @@ const waitForEntry = () => screen.findByLabelText("Diary entry", {}, { timeout: 
 function memoryStore() {
     let data;
     return {
+        exists: jest.fn(async () => data !== undefined),
         read: async () => data,
         commit: jest.fn(async (before, next) => { data = next; }),
     };
+}
+
+function lastDownload() {
+    const reader = new FileReader();
+    return new Promise((resolve, reject) => {
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(URL.createObjectURL.mock.calls.at(-1)[0]);
+    });
+}
+
+function changePasswordTo(nextPassword) {
+    click("Change password");
+    fill("Master password", password);
+    fill("New master password", nextPassword);
+    fill("Confirm password", nextPassword);
+    click("Save new password");
 }
 
 async function setup(store, authorizeDrive) {
@@ -30,11 +48,7 @@ async function setup(store, authorizeDrive) {
     click("Continue");
     await screen.findByText("Save your recovery key", {}, { timeout: 3500 });
     click("Download recovery key");
-    const reader = new FileReader();
-    const secret = await new Promise((resolve) => {
-        reader.onload = () => resolve(reader.result);
-        reader.readAsText(URL.createObjectURL.mock.calls[0][0]);
-    });
+    const secret = await lastDownload();
     expect(store.commit).not.toHaveBeenCalled();
     fill("Recovery key", secret);
     click("Confirm and open diary");
@@ -109,6 +123,26 @@ test("one-time setup, rapid edits, lock, recovery and password unlock", async ()
     expect(await waitForEntry()).toHaveValue("final version");
 });
 
+test("immediate backups use the committed password change without reopening settings", async () => {
+    const store = { ...memoryStore(), remote: true };
+    const secret = await setup(store);
+    const before = await store.read();
+    const nextPassword = password + " changed";
+    click("Privacy & backups");
+    store.commit.mockRejectedValueOnce(new Error("offline"));
+    changePasswordTo(nextPassword);
+    await screen.findByText(/Password change failed/, {}, { timeout: 3500 });
+    expect(await store.read()).toEqual(before);
+    click("Save new password");
+    await screen.findByText(/Password changed/, {}, { timeout: 3500 });
+    click("Download encrypted backup");
+    const file = await lastDownload();
+    expect(JSON.parse(file)).toEqual(await store.read());
+    await expect(openBackup(file, { type: "password", value: nextPassword })).resolves.toBeDefined();
+    await expect(openBackup(file, { type: "recovery", value: secret })).resolves.toBeDefined();
+    await expect(openBackup(file, { type: "password", value: password })).rejects.toThrow();
+}, 10000);
+
 test("failed writes stay visibly unsaved and offer an encrypted copy", async () => {
     const store = memoryStore();
     await setup(store);
@@ -134,6 +168,57 @@ test("idle timeout clears the unlocked editor after the last activity", async ()
     expect(await screen.findByText("Diary locked")).toBeInTheDocument();
 });
 
+test("idle locked forms clear repeatedly without loading entries until unlock", async () => {
+    const store = memoryStore();
+    await store.commit(undefined, (await createVault(password)).snapshot);
+    const read = jest.spyOn(store, "read");
+    jest.useFakeTimers();
+    render(<Vault store={store} />);
+    await screen.findByText("Diary locked");
+    for (let i = 0; i < 3; i++) {
+        fill("Master password", "synthetic input");
+        if (i === 1) {
+            click("More options");
+            click("Use recovery key");
+            fill("Recovery key", "synthetic key");
+        }
+        act(() => jest.advanceTimersByTime(IDLE_MS));
+        expect(screen.getByLabelText("Master password")).toHaveValue("");
+    }
+    expect(store.exists).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
+    fill("Master password", password);
+    click("Unlock diary");
+    await waitForEntry();
+    expect(read).toHaveBeenCalledTimes(1);
+});
+
+test("a failed or expired unlock read cannot open a previously loaded vault", async () => {
+    const { snapshot, secret } = await createVault(password);
+    const store = memoryStore();
+    await store.commit(undefined, snapshot);
+    let finishRead;
+    store.read = jest.fn().mockRejectedValueOnce(new Error("offline"))
+        .mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }));
+    jest.useFakeTimers();
+    render(<Vault store={store} />);
+    await screen.findByText("Diary locked");
+    fill("Master password", password);
+    click("Unlock diary");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t unlock");
+    click("More options");
+    click("Use recovery key");
+    fill("Recovery key", secret);
+    fill("New master password", password);
+    fill("Confirm password", password);
+    click("Reset password and unlock");
+    act(() => jest.advanceTimersByTime(IDLE_MS));
+    await act(async () => finishRead(snapshot));
+    expect(screen.getByLabelText("Master password")).toHaveValue("");
+    expect(screen.queryByLabelText("Diary entry")).toBeNull();
+    expect(store.commit).toHaveBeenCalledTimes(1);
+});
+
 test("an idle lock retains an encrypted rescue copy when storage is unavailable", async () => {
     jest.useFakeTimers();
     const store = memoryStore();
@@ -144,11 +229,7 @@ test("an idle lock retains an encrypted rescue copy when storage is unavailable"
     act(() => jest.advanceTimersByTime(IDLE_MS));
     await screen.findByText("Diary locked");
     click("Save emergency backup 1");
-    const reader = new FileReader();
-    const text = await new Promise((resolve) => {
-        reader.onload = () => resolve(reader.result);
-        reader.readAsText(URL.createObjectURL.mock.calls[1][0]);
-    });
+    const text = await lastDownload();
     expect(text).not.toContain("last unsaved edit");
     const result = await openBackup(text, { type: "recovery", value: secret });
     expect(result.records[0].content).toBe("last unsaved edit");
@@ -184,7 +265,7 @@ test("timeline saves all edited days together and excludes plaintext exports", a
     expect(screen.queryByText("Download recovery key")).toBeNull();
 });
 
-test("manual Drive backup sends only a restorable encrypted file after authorization", async () => {
+test("manual Drive backup immediately after a password change sends the new encrypted revision", async () => {
     const store = { ...memoryStore(), remote: true };
     let approve;
     const authorize = jest.fn(() => new Promise((resolve) => { approve = resolve; }));
@@ -193,6 +274,9 @@ test("manual Drive backup sends only a restorable encrypted file after authoriza
     expect(screen.getByRole("button", { name: "Privacy & backups" })).toBeDisabled();
     await screen.findByText("Saved", {}, { timeout: 3500 });
     click("Privacy & backups");
+    const nextPassword = password + " updated";
+    changePasswordTo(nextPassword);
+    await screen.findByText(/Password changed/, {}, { timeout: 3500 });
     expect(authorize).not.toHaveBeenCalled();
     const original = window.fetch;
     let uploaded;
@@ -224,16 +308,16 @@ test("manual Drive backup sends only a restorable encrypted file after authoriza
         for (const value of [password, secret, "synthetic-token", "synthetic private text"]) {
             expect(uploaded).not.toContain(value);
         }
-        for (const credential of [{ type: "recovery", value: secret }, { type: "password", value: password }]) {
+        for (const credential of [{ type: "recovery", value: secret }, { type: "password", value: nextPassword }]) {
             const backup = await openBackup(uploaded, credential);
             expect(backup.records[0].content).toBe("synthetic private text");
         }
         expect(screen.getByText("Back up now")).toBeEnabled();
-        expect(store.commit).toHaveBeenCalledTimes(2);
+        expect(store.commit).toHaveBeenCalledTimes(3);
     } finally {
         window.fetch = original;
     }
-});
+}, 10000);
 
 test("denied, cancelled, stale and corrupted backups never start an upload", async () => {
     const store = memoryStore();
@@ -288,7 +372,7 @@ test("idle lock aborts an in-flight Drive backup", async () => {
 });
 
 test("a failed server read keeps the diary closed", async () => {
-    const store = { ...memoryStore(), remote: true, read: async () => { throw new Error("offline"); } };
+    const store = { ...memoryStore(), remote: true, exists: async () => { throw new Error("offline"); } };
     const signOut = jest.fn();
     render(<Vault store={store} signOut={signOut} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Can’t read");
@@ -310,11 +394,49 @@ test("a stalled network save cannot delay automatic lock or prevent an emergency
     act(() => jest.advanceTimersByTime(IDLE_MS));
     await screen.findByText("Diary locked");
     click("Save emergency backup 1");
-    const reader = new FileReader();
-    const text = await new Promise((resolve) => {
-        reader.onload = () => resolve(reader.result);
-        reader.readAsText(URL.createObjectURL.mock.calls[1][0]);
-    });
+    const text = await lastDownload();
     const result = await openBackup(text, { type: "recovery", value: secret });
     expect(result.records[0].content).toBe("synthetic latest edit");
+});
+
+test("sign-out waits for every rescue download and explicit confirmation, even after unlocking", async () => {
+    const store = { ...memoryStore(), remote: true };
+    await store.commit(undefined, (await createVault(password)).snapshot);
+    store.commit.mockRejectedValue(new Error("offline"));
+    const signOut = jest.fn();
+    const leaving = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    jest.useFakeTimers();
+    render(<Vault store={store} signOut={signOut} />);
+    await screen.findByText("Diary locked");
+    for (const draft of ["first draft", "second draft"]) {
+        fill("Master password", password);
+        click("Unlock diary");
+        await waitForEntry();
+        if (draft === "second draft") {
+            click("Diary account");
+            click("Sign out");
+            expect(signOut).not.toHaveBeenCalled();
+        }
+        fill("Diary entry", draft);
+        await screen.findByText("Unsaved", {}, { timeout: 3500 });
+        act(() => jest.advanceTimersByTime(IDLE_MS));
+        await screen.findByText("Diary locked");
+        click("More options");
+        click("Sign out");
+        expect(signOut).not.toHaveBeenCalled();
+        expect(screen.getByRole("alert")).toHaveFocus();
+    }
+    expect(leaving()).toBe(true);
+    click("Save emergency backup 1");
+    expect(screen.getByText("I saved all copies")).toBeDisabled();
+    click("Save emergency backup 2");
+    click("Sign out");
+    expect(signOut).not.toHaveBeenCalled();
+    expect(leaving()).toBe(true);
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(2);
+    click("I saved all copies");
+    expect(screen.queryByText(/Save emergency backup/)).toBeNull();
+    expect(leaving()).toBe(false);
+    click("Sign out");
+    expect(signOut).toHaveBeenCalledTimes(1);
 });

@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { changePassword, createVault, openBackup, readDays, unlock } from "./crypto";
-import { ActionForm, BackupFields, Credential, NewPassword, download, downloadBackup } from "./forms";
+import { ActionForm, BackupFields, Credential, NewPassword, download } from "./forms";
+import { useEmergencyBackups } from "./useEmergencyBackups";
 import { useIdleLock } from "./useIdleLock";
 import Journal from "./Journal";
 import "./Vault.css";
@@ -68,8 +69,13 @@ function Setup({ enter, store }) {
     );
 }
 
-function Locked({ snapshot, enter, store, signOut }) {
+function Locked({ enter, store, signOut }) {
     const [mode, setMode] = useState("locked");
+    const active = useRef(false);
+    useEffect(() => {
+        active.current = true;
+        return () => { active.current = false; };
+    }, []);
     const recover = mode === "recover";
     const expanded = mode === "options";
     const footer = (
@@ -95,16 +101,20 @@ function Locked({ snapshot, enter, store, signOut }) {
     return (
         <ActionForm key={String(recover)} className="unlock-form" footer={footer}
             label={recover ? "Reset password and unlock" : "Unlock diary"}
-            failure="Couldn’t unlock. Check your credential and diary data."
+            failure="Couldn’t unlock. Check your connection, credential and diary data."
             onSubmit={async (form) => {
                 const credential = {
                     type: recover ? "recovery" : "password", value: form.get("credential"),
                 };
+                const snapshot = await store.read();
+                // A slow server read can outlive the form that requested recovery.
+                if (!active.current) return;
                 const key = await unlock(snapshot, credential);
                 const records = await readDays(snapshot, key);
                 let current = snapshot;
                 if (recover) {
                     current = await changePassword(snapshot, credential, form.get("newPassword"));
+                    if (!active.current) return;
                     await store.commit(snapshot, current);
                 }
                 enter({ snapshot: current, key, records });
@@ -116,71 +126,65 @@ function Locked({ snapshot, enter, store, signOut }) {
     );
 }
 
-function Gate({ store, lock, enter, signOut }) {
-    useIdleLock(() => lock());
-    const [snapshot, setSnapshot] = useState(null);
-    const [failed, setFailed] = useState(false);
+function Credentials({ exists, reset, store, enter, signOut }) {
+    useIdleLock(reset);
+    return (
+        <section className="paper gate">
+            {exists ? <Locked enter={enter} store={store} signOut={signOut} />
+                : <Setup enter={enter} store={store} />}
+        </section>
+    );
+}
+
+function Session({ store, lock, author, signOut, authorizeDrive, exists, reset }) {
+    const [session, enter] = useState(null);
+    if (session) return <Journal author={author} signOut={signOut} initial={session} lock={lock}
+        store={store} authorizeDrive={authorizeDrive} />;
+    return <Credentials exists={exists} reset={reset} store={store} enter={enter} signOut={signOut} />;
+}
+
+function Gate({ store, signOut, ...props }) {
+    const [state, setState] = useState("checking");
+    const [attempt, setAttempt] = useState(0);
 
     useEffect(() => {
         let active = true;
-        store.read().then(
-            (data) => { if (active) setSnapshot(data); },
-            () => { if (active) setFailed(true); }
+        store.exists().then(
+            (exists) => { if (active) setState(exists ? "locked" : "missing"); },
+            () => { if (active) setState("failed"); }
         );
         return () => { active = false; };
     }, [store]);
 
+    // Expire credentials and any in-flight unlock without repeating the storage check.
+    if (state === "locked" || (state === "missing" && store.canCreate !== false)) {
+        return <Session key={attempt} reset={() => setAttempt((n) => n + 1)}
+            exists={state === "locked"} store={store} signOut={signOut} {...props} />;
+    }
     return (
         <section className="paper gate">
-            {failed ? <p role="alert">Can’t read this diary. Check access and connectivity, then reload.</p>
-                : snapshot === null ? <p>Checking storage…</p>
-                : snapshot === undefined && store.canCreate === false
-                    ? <p role="alert">This account has no verified encrypted diary yet. Setup is paused until migration is verified.</p>
-                : snapshot === undefined ? <Setup enter={enter} store={store} />
-                : <Locked snapshot={snapshot} enter={enter} store={store} signOut={signOut} />}
-            {signOut && (failed || snapshot === undefined) &&
+            {state === "checking" ? <p>Checking storage…</p>
+                : state === "failed" ? <p role="alert">Can’t read this diary. Check access and connectivity, then reload.</p>
+                : <p role="alert">This account has no verified encrypted diary yet. Setup is paused until migration is verified.</p>}
+            {signOut && state !== "checking" &&
                 <button className="link" onClick={signOut}>Sign out</button>}
         </section>
     );
 }
 
-function Session({ store, lock, author, signOut, authorizeDrive }) {
-    const [session, enter] = useState(null);
-    if (session) return <Journal author={author} signOut={signOut} initial={session} lock={lock}
-        store={store} authorizeDrive={authorizeDrive} />;
-    return <Gate signOut={signOut} store={store} lock={lock} enter={enter} />;
-}
-
-export default function Vault({ store, author, signOut, notice, authorizeDrive }) {
+export default function Vault({ store, author, signOut, notice, authorizeDrive, emergency }) {
     const [generation, setGeneration] = useState(0);
-    const [emergency, setEmergency] = useState([]);
+    const local = useEmergencyBackups();
+    const backups = emergency || local;
     function lock(fallback) {
-        if (fallback) setEmergency((prev) => [...prev, fallback]);
+        if (fallback) backups.keep(fallback);
         setGeneration((prev) => prev + 1);
     }
-    useEffect(() => {
-        if (!emergency.length) return;
-        function warn(event) {
-            event.preventDefault();
-            event.returnValue = "";
-        }
-        window.addEventListener("beforeunload", warn);
-        return () => window.removeEventListener("beforeunload", warn);
-    }, [emergency]);
     return (
         <main className="private-diary">
             {notice && <aside className="preview-note">{notice}</aside>}
-            {emergency.length > 0 && (
-                <aside className="paper gate" role="alert">
-                    <p>Some edits were still unconfirmed at lock time. Download each encrypted copy before leaving this tab.</p>
-                    {emergency.map((snapshot, index) => (
-                        <button key={snapshot.proof.data} onClick={() => downloadBackup(snapshot)}>
-                            Save emergency backup {index + 1}
-                        </button>
-                    ))}
-                </aside>
-            )}
-            <Session key={generation} store={store} lock={lock} author={author} signOut={signOut}
+            {backups.notice}
+            <Gate key={generation} store={store} lock={lock} author={author} signOut={backups.guard(signOut)}
                 authorizeDrive={authorizeDrive} />
         </main>
     );

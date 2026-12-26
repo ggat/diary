@@ -48,9 +48,11 @@ test("encrypted storage contains neither credentials nor plaintext", async () =>
 
 test.each([password, recovery])("fresh storage restore with $type preserves every record", async (credential) => {
     const target = localStore(credential.type);
+    expect(await target.exists()).toBe(false);
     const loaded = await openBackup(JSON.stringify(snapshot), credential);
     expect(loaded.records).toEqual(records);
     await target.commit(undefined, loaded.snapshot);
+    expect(await target.exists()).toBe(true);
     const restored = await target.read();
     expect(await readDays(restored, await unlock(restored, credential))).toEqual(records);
 });

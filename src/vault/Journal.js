@@ -86,7 +86,7 @@ function Settings({ snapshot, replace, close, store, authorizeDrive, diaryKey })
 }
 
 export default function Journal({ initial, store, lock, author, signOut, authorizeDrive }) {
-    const [settings, setSettings] = useState(false);
+    const [settingsSnapshot, setSettingsSnapshot] = useState(null);
     const [limit, setLimit] = useState(10);
     const [records, setRecords] = useState(() =>
         new Map(initial.records.map((r) => [r.day, r.content])));
@@ -185,12 +185,16 @@ export default function Journal({ initial, store, lock, author, signOut, authori
     }, []);
 
     if (locking) return <div className="paper gate">Locking…</div>;
-    if (settings) {
+    if (settingsSnapshot) {
         return (
             <section className="paper gate">
-                <Settings snapshot={snapshot.current} replace={replace} store={store}
+                <Settings snapshot={settingsSnapshot} store={store}
+                    replace={async (next) => {
+                        await replace(next);
+                        setSettingsSnapshot(next);
+                    }}
                     authorizeDrive={authorizeDrive} diaryKey={initial.key}
-                    close={() => setSettings(false)} />
+                    close={() => setSettingsSnapshot(null)} />
             </section>
         );
     }
@@ -200,7 +204,8 @@ export default function Journal({ initial, store, lock, author, signOut, authori
         .sort((a, b) => b.day - a.day);
     const actions = (
         <>
-            <button type="button" className="privacy-button" disabled={busy} onClick={() => setSettings(true)}
+            <button type="button" className="privacy-button" disabled={busy}
+                onClick={() => setSettingsSnapshot(snapshot.current)}
                 aria-label="Privacy & backups" title="Privacy & backups">
                 <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none"
                     stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">

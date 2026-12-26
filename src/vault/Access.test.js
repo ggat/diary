@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import "firebase/compat/auth";
 import { auth } from "../bootstrap";
 import AuthContext from "../contexts/AuthContext";
@@ -7,12 +7,13 @@ import usePaginatedCardList from "../hooks/usePaginatedCardList";
 import { firestoreStore } from "./firestoreStore";
 
 jest.mock("../bootstrap", () => ({ auth: {}, ui: { start: jest.fn() } }));
+jest.mock("../SignInAnimation", () => () => null);
 jest.mock("../hooks/usePaginatedCardList", () => jest.fn());
 jest.mock("./firestoreStore", () => ({ firestoreStore: jest.fn() }));
 const mockVault = jest.fn();
 jest.mock("./Vault", () => (props) => {
     mockVault(props);
-    return <div>Locked test gate</div>;
+    return <>{props.emergency.notice}<div>Locked test gate</div></>;
 });
 
 const owner = { uid: "demo", emailVerified: true, email: "g.gatenashvili@gmail.com" };
@@ -49,6 +50,21 @@ test("the encrypted build mounts only the owner vault, and unmounts it on sign-o
         if (previous === undefined) delete process.env.REACT_APP_ENCRYPTED_DIARY;
         else process.env.REACT_APP_ENCRYPTED_DIARY = previous;
     }
+});
+
+test("external sign-out retains encrypted emergency copies only for the returning owner", () => {
+    const { rerender } = render(session(owner));
+    const { emergency } = mockVault.mock.calls[0][0];
+    act(() => emergency.keep({ proof: { data: "synthetic" } }));
+    expect(screen.getByText("Save emergency backup 1")).toBeInTheDocument();
+    rerender(session(null));
+    expect(screen.queryByText("Save emergency backup 1")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("Sign back in");
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+    rerender(session({ ...owner, uid: "different" }));
+    expect(screen.queryByText("Save emergency backup 1")).toBeNull();
+    rerender(session(owner));
+    expect(screen.getByText("Save emergency backup 1")).toBeInTheDocument();
 });
 
 test("Drive authorization is on demand and requires the same verified Google account", async () => {

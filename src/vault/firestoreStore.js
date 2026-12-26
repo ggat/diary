@@ -67,6 +67,9 @@ export function firestoreStore(db, uid) {
                 return (await getDocFromServer(doc(root, "backupStatus", "monthly"))).data();
             },
         },
+        async exists() {
+            return (await getDocFromServer(root)).exists();
+        },
         async read() {
             const data = (await getDocFromServer(root)).data();
             if (!data) return undefined;
