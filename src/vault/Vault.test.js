@@ -6,6 +6,14 @@ import { IDLE_MS } from "./useIdleLock";
 
 Object.assign(window, { TextEncoder, TextDecoder });
 Object.defineProperty(window, "crypto", { value: webcrypto });
+jest.mock("../bootstrap", () => ({ auth: {}, ui: { start: jest.fn() } }));
+jest.mock("../firebaseConfig", () => ({ ownerEmail: "test@example.com" }));
+jest.mock("./firestoreStore", () => ({ firestoreStore: jest.fn() }));
+jest.mock("../SignInAnimation", () => () => null);
+require("firebase/compat/auth");
+const AuthContext = require("../contexts/AuthContext").default;
+const Front = require("../Front").default;
+const { firestoreStore } = require("./firestoreStore");
 const Vault = require("./Vault").default;
 const { createVault, openBackup } = require("./crypto");
 
@@ -166,6 +174,23 @@ test("idle timeout clears the unlocked editor after the last activity", async ()
     expect(screen.getByLabelText("Diary entry")).toBeInTheDocument();
     act(() => jest.advanceTimersByTime(IDLE_MS));
     expect(await screen.findByText("Diary locked")).toBeInTheDocument();
+});
+
+test("a password change still being prepared at idle lock cannot start a write later", async () => {
+    jest.useFakeTimers();
+    const store = { ...memoryStore(), remote: true };
+    await setup(store);
+    const before = await store.read();
+    let finish;
+    jest.spyOn(require("./crypto"), "changePassword").mockImplementation(
+        () => new Promise((resolve) => { finish = resolve; })
+    );
+    click("Privacy & backups");
+    changePasswordTo(password + " changed");
+    act(() => jest.advanceTimersByTime(IDLE_MS));
+    await screen.findByText("Diary locked");
+    await act(async () => finish(before));
+    expect(store.commit).toHaveBeenCalledTimes(1);
 });
 
 test("idle locked forms clear repeatedly without loading entries until unlock", async () => {
@@ -382,7 +407,7 @@ test("a failed server read keeps the diary closed", async () => {
     expect(signOut).toHaveBeenCalledTimes(1);
 });
 
-test("a stalled network save cannot delay automatic lock or prevent an emergency backup", async () => {
+test.each(["idle", "manual"])("a stalled network save allows %s lock and rescue of the latest edit", async (mode) => {
     jest.useFakeTimers();
     const store = { ...memoryStore(), remote: true };
     const secret = await setup(store);
@@ -391,13 +416,108 @@ test("a stalled network save cannot delay automatic lock or prevent an emergency
     act(() => jest.advanceTimersByTime(750));
     await waitFor(() => expect(store.commit).toHaveBeenCalledTimes(2));
     fill("Diary entry", "synthetic latest edit");
-    act(() => jest.advanceTimersByTime(IDLE_MS));
+    if (mode === "manual") {
+        click("Lock");
+        expect(screen.queryByLabelText("Diary entry")).toBeNull();
+        act(() => jest.advanceTimersByTime(1000));
+    } else {
+        act(() => jest.advanceTimersByTime(IDLE_MS));
+    }
     await screen.findByText("Diary locked");
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+    await screen.findByText("Save emergency backup 1");
     click("Save emergency backup 1");
     const text = await lastDownload();
     const result = await openBackup(text, { type: "recovery", value: secret });
     expect(result.records[0].content).toBe("synthetic latest edit");
 });
+
+test("manual lock flushes a debounced edit on a responsive server without an extra emergency copy", async () => {
+    const store = { ...memoryStore(), remote: true };
+    const secret = await setup(store);
+    fill("Diary entry", "before debounce");
+    click("Lock");
+    await screen.findByText("Diary locked", {}, { timeout: 2500 });
+    expect(screen.queryByRole("alert")).toBeNull();
+    const saved = await openBackup(JSON.stringify(await store.read()), { type: "recovery", value: secret });
+    expect(saved.records[0].content).toBe("before debounce");
+});
+
+test("a failed rescue keeps drafts hidden and allows a retry before discarding the editor", async () => {
+    jest.useFakeTimers();
+    const store = { ...memoryStore(), remote: true };
+    const secret = await setup(store);
+    store.commit.mockImplementation(() => new Promise(() => {}));
+    fill("Diary entry", "stalled revision");
+    await waitFor(() => expect(store.commit).toHaveBeenCalledTimes(2), { timeout: 3500 });
+    fill("Diary entry", "preserve this revision");
+    const failure = new Error("temporary local failure");
+    jest.spyOn(require("./crypto"), "saveDay").mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    act(() => jest.advanceTimersByTime(IDLE_MS));
+    await screen.findByText("Retry encrypted copy");
+    expect(screen.queryByLabelText("Diary entry")).toBeNull();
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+    click("Retry encrypted copy");
+    await screen.findByText("Save emergency backup 1");
+    click("Save emergency backup 1");
+    const saved = await openBackup(await lastDownload(), { type: "recovery", value: secret });
+    expect(saved.records[0].content).toBe("preserve this revision");
+});
+
+test.each(["debounce", "failed save", "in-flight save"])(
+    "external sign-out during %s preserves all pending edits for the returning owner", async (phase) => {
+        const owner = { emailVerified: true, email: "test@example.com", uid: "owner" };
+        const view = (user) => (
+            <AuthContext.Provider value={{ user, auth: {}, isLoading: false }}>
+                <Front />
+            </AuthContext.Provider>
+        );
+        const store = { ...memoryStore(), remote: true, canCreate: false };
+        const { snapshot, secret } = await createVault(password);
+        await store.commit(undefined, snapshot);
+        store.commit.mockClear();
+        let finish;
+        if (phase === "in-flight save") {
+            store.commit.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+        } else {
+            store.commit.mockRejectedValue(new Error("offline"));
+        }
+        firestoreStore.mockReturnValue(store);
+        jest.useFakeTimers();
+        const { rerender } = render(view(owner));
+        await screen.findByText("Diary locked");
+        fill("Master password", password);
+        click("Unlock diary");
+        await waitForEntry();
+        fill("Diary entry", "first version");
+        fireEvent.change(screen.getAllByRole("textbox")[1], { target: { value: "other day" } });
+        if (phase === "failed save") {
+            expect(await screen.findAllByText("Unsaved", {}, { timeout: 3500 })).toHaveLength(2);
+        } else if (phase === "in-flight save") {
+            await waitFor(() => expect(store.commit).toHaveBeenCalledTimes(1), { timeout: 3500 });
+            fill("Diary entry", "latest version");
+            jest.spyOn(require("./crypto"), "saveDay").mockRejectedValueOnce(new Error("temporary failure"));
+        }
+        rerender(view(null));
+        expect(screen.getByRole("alert")).toHaveTextContent("Sign back in");
+        expect(screen.queryByLabelText("Diary entry")).toBeNull();
+        expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+        if (finish) await act(async () => finish());
+        act(() => jest.advanceTimersByTime(1000));
+        rerender(view({ ...owner, uid: "someone-else" }));
+        await screen.findByText("Diary locked");
+        expect(screen.queryByText(/Save emergency backup/)).toBeNull();
+        rerender(view(owner));
+        await screen.findByText("Save emergency backup 1");
+        click("Save emergency backup 1");
+        const result = await openBackup(await lastDownload(), { type: "recovery", value: secret });
+        expect(result.records.map((entry) => entry.content)).toEqual([
+            phase === "in-flight save" ? "latest version" : "first version", "other day",
+        ]);
+        expect(store.commit).toHaveBeenCalledTimes(phase === "debounce" ? 0 : 1);
+        expect(screen.queryByText("Save emergency backup 2")).toBeNull();
+    }
+);
 
 test("sign-out waits for every rescue download and explicit confirmation, even after unlocking", async () => {
     const store = { ...memoryStore(), remote: true };

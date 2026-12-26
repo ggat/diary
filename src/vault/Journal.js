@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import Timeline from "../Timeline";
 import EntryCard from "../EntryCard";
 import { changePassword, openBackup, saveDay, unlock } from "./crypto";
@@ -85,7 +85,7 @@ function Settings({ snapshot, replace, close, store, authorizeDrive, diaryKey })
     );
 }
 
-export default function Journal({ initial, store, lock, author, signOut, authorizeDrive }) {
+export default function Journal({ initial, store, lock, keep, author, signOut, authorizeDrive }) {
     const [settingsSnapshot, setSettingsSnapshot] = useState(null);
     const [limit, setLimit] = useState(10);
     const [records, setRecords] = useState(() =>
@@ -97,39 +97,54 @@ export default function Journal({ initial, store, lock, author, signOut, authori
     const writing = useRef(null);
     const timer = useRef(null);
     const emergency = useRef(null);
-    const [locking, setLocking] = useState(false);
+    const active = useRef(true);
+    const [locking, setLocking] = useState("");
 
     async function replace(next) {
+        if (!active.current) throw new Error("Diary session closed");
         await store.commit(snapshot.current, next);
         snapshot.current = next;
     }
 
-    async function encryptedCopy(edits) {
+    const encryptedCopy = useCallback(async (edits) => {
         let next = snapshot.current;
         for (const [day, content] of edits) {
             next = await saveDay(next, initial.key, day, content);
         }
         return next;
+    }, [initial.key]);
+
+    // A transient browser failure must not discard the draft. An external
+    // sign-out may already have removed the editor, so retry once locally.
+    const rescueCopy = useCallback((drafts) => {
+        const edits = new Map(drafts);
+        return encryptedCopy(edits).catch(() => encryptedCopy(edits));
+    }, [encryptedCopy]);
+
+    function isCurrent(edits) {
+        return edits.size === pending.current.size &&
+            [...edits].every(([day, value]) => pending.current.get(day) === value);
     }
 
     // Keep independent edits per card. Only clear a draft after that exact
     // revision is acknowledged, including when edits arrive during a write.
     async function flush() {
         setStatus("Saving…");
-        while (pending.current.size) {
+        while (active.current && pending.current.size) {
             const edits = new Map(pending.current);
             try {
                 const next = await encryptedCopy(edits);
-                emergency.current = next;
+                if (!active.current) return;
+                if (isCurrent(edits)) emergency.current = next;
                 await replace(next);
+                if (!active.current) return;
                 emergency.current = null;
                 for (const [day, content] of edits) {
                     if (pending.current.get(day) === content) pending.current.delete(day);
                 }
             } catch {
-                const changed = edits.size !== pending.current.size ||
-                    [...edits].some(([day, value]) => pending.current.get(day) !== value);
-                if (changed) continue;
+                if (!active.current) return;
+                if (!isCurrent(edits)) continue;
                 setStatus("Unsaved");
                 return;
             }
@@ -149,41 +164,72 @@ export default function Journal({ initial, store, lock, author, signOut, authori
         setRecords((prev) => new Map(prev).set(day, content));
         setLastEdit(day);
         setStatus("Saving…");
+        emergency.current = null;
         pending.current.set(day, content);
         clearTimeout(timer.current);
         if (store.remote) timer.current = setTimeout(save, 750);
         else save();
     }
 
-    async function lockNow() {
-        setLocking(true);
-        clearTimeout(timer.current);
-        if (store.remote && pending.current.size) {
-            // A network write can stall indefinitely. Preserve all drafts
-            // independently of the server before unmounting the editor.
-            const rescue = await encryptedCopy(new Map(pending.current));
-            lock(rescue);
-            return;
+    async function finishLock() {
+        setLocking("working");
+        if (pending.current.size && !emergency.current) {
+            try {
+                emergency.current = await rescueCopy(pending.current);
+            } catch {
+                // Keep the editor hidden and the unload guard active until
+                // we have a safe copy or the server has acknowledged the save.
+                if (active.current && pending.current.size) {
+                    setLocking("retry");
+                    return;
+                }
+            }
         }
-        if (pending.current.size) await save();
-        lock(emergency.current);
+        if (active.current) lock();
     }
-    useIdleLock(lockNow);
 
-    useEffect(() => {
+    async function lockNow(manual) {
+        if (locking) return;
+        setLocking("working");
+        clearTimeout(timer.current);
+        if (pending.current.size && !store.remote) await save();
+        if (manual && store.remote && pending.current.size && status !== "Unsaved") {
+            // Hide the editor immediately. Give a debounced save a short chance
+            // to finish, but never wait indefinitely for a stalled server.
+            let timeout;
+            await Promise.race([save(), new Promise((resolve) => { timeout = setTimeout(resolve, 1000); })]);
+            clearTimeout(timeout);
+        }
+        if (active.current) await finishLock();
+    }
+    useIdleLock(() => lockNow(false));
+
+    useLayoutEffect(() => {
+        active.current = true;
+        const drafts = pending.current;
         function warn(event) {
-            if (pending.current.size) {
+            if (drafts.size) {
                 event.preventDefault();
                 event.returnValue = "";
             }
         }
         window.addEventListener("beforeunload", warn);
         return () => {
+            active.current = false;
             window.removeEventListener("beforeunload", warn);
             clearTimeout(timer.current);
+            // One handoff for manual lock, idle lock and external auth loss.
+            // The last prepared copy is invalidated on every newer edit.
+            if (drafts.size) keep(emergency.current || rescueCopy(drafts));
         };
-    }, []);
+    }, [rescueCopy, keep]);
 
+    if (locking === "retry") return (
+        <section className="paper gate" role="alert">
+            <p>Couldn’t encrypt the latest edits. Keep this tab open and retry before leaving.</p>
+            <button onClick={finishLock}>Retry encrypted copy</button>
+        </section>
+    );
     if (locking) return <div className="paper gate">Locking…</div>;
     if (settingsSnapshot) {
         return (
@@ -214,7 +260,8 @@ export default function Journal({ initial, store, lock, author, signOut, authori
                 </svg>
                 <span>Privacy<span> &amp; backups</span></span>
             </button>
-            <button type="button" className="lock-button" disabled={busy} onClick={lockNow}>
+            <button type="button" className="lock-button" disabled={busy && !store.remote}
+                onClick={() => lockNow(true)}>
                 <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
                     stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                     <rect x="4" y="10" width="16" height="12" rx="3" />

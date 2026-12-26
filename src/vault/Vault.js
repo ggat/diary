@@ -136,9 +136,9 @@ function Credentials({ exists, reset, store, enter, signOut }) {
     );
 }
 
-function Session({ store, lock, author, signOut, authorizeDrive, exists, reset }) {
+function Session({ store, lock, keep, author, signOut, authorizeDrive, exists, reset }) {
     const [session, enter] = useState(null);
-    if (session) return <Journal author={author} signOut={signOut} initial={session} lock={lock}
+    if (session) return <Journal author={author} signOut={signOut} initial={session} lock={lock} keep={keep}
         store={store} authorizeDrive={authorizeDrive} />;
     return <Credentials exists={exists} reset={reset} store={store} enter={enter} signOut={signOut} />;
 }
@@ -176,15 +176,15 @@ export default function Vault({ store, author, signOut, notice, authorizeDrive, 
     const [generation, setGeneration] = useState(0);
     const local = useEmergencyBackups();
     const backups = emergency || local;
-    function lock(fallback) {
-        if (fallback) backups.keep(fallback);
+    function lock() {
         setGeneration((prev) => prev + 1);
     }
     return (
         <main className="private-diary">
             {notice && <aside className="preview-note">{notice}</aside>}
             {backups.notice}
-            <Gate key={generation} store={store} lock={lock} author={author} signOut={backups.guard(signOut)}
+            <Gate key={generation} store={store} lock={lock} keep={backups.keep}
+                author={author} signOut={backups.guard(signOut)}
                 authorizeDrive={authorizeDrive} />
         </main>
     );

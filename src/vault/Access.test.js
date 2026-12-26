@@ -67,6 +67,21 @@ test("external sign-out retains encrypted emergency copies only for the returnin
     expect(screen.getByText("Save emergency backup 1")).toBeInTheDocument();
 });
 
+test("a failed emergency copy is acknowledged separately from valid downloads", async () => {
+    render(session(owner));
+    const { emergency } = mockVault.mock.calls[0][0];
+    await act(async () => {
+        emergency.keep({ proof: { data: "synthetic" } });
+        emergency.keep(Promise.reject(new Error("unavailable")));
+    });
+    expect(screen.getByText(/No copy of that draft/)).toBeInTheDocument();
+    act(() => screen.getByText("Acknowledge missing copy").click());
+    expect(screen.queryByText(/No copy of that draft/)).toBeNull();
+    expect(screen.getByText("Save emergency backup 1")).toBeEnabled();
+    expect(screen.getByText("I saved all copies")).toBeDisabled();
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+});
+
 test("Drive authorization is on demand and requires the same verified Google account", async () => {
     const reauthenticateWithPopup = jest.fn();
     const user = { ...owner, reauthenticateWithPopup };

@@ -109,9 +109,9 @@ function privateFile_(file, job) {
     file.appProperties && file.appProperties.diaryJob === job;
 }
 
-function matches_(file, folder, job, month) {
+function matches_(file, folder, job, month, name = month + '.enc') {
   return privateFile_(file, job) && file.parents && file.parents.length === 1 &&
-    file.parents[0] === folder && file.name === month + '.enc' &&
+    file.parents[0] === folder && file.name === name &&
     file.appProperties.month === month && file.mimeType === 'application/octet-stream' &&
     !!file.sha256Checksum && file.sha256Checksum === file.appProperties.digest;
 }
@@ -126,7 +126,7 @@ function folder_(props, job) {
   return folder.id;
 }
 
-function managedFiles_(folder, job) {
+function managedFiles_(props, folder, job, currentMonth) {
   const files = new Map();
   let pageToken;
   do {
@@ -138,18 +138,33 @@ function managedFiles_(folder, job) {
     check_(!page.incompleteSearch);
     for (const file of page.files || []) {
       const month = file.appProperties && file.appProperties.month;
+      // An older installer could leave an unverified file under the final name.
+      // Preserve it and ask the owner to resolve the conflict before retrying.
+      if (file.name === currentMonth + '.enc') {
+        check_(matches_(file, folder, job, currentMonth));
+      }
       if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || !matches_(file, folder, job, month)) continue;
       check_(!files.has(month));
       files.set(month, file);
     }
     pageToken = page.nextPageToken;
   } while (pageToken);
+  // A retry can reach Drive before a recent rename appears in the list.
+  // Check the exact upload ID before creating another file for the same month.
+  const last = JSON.parse(props.getProperty('lastUpload') || 'null');
+  if (last && last.month === currentMonth && !files.has(currentMonth)) {
+    const file = Drive.Files.get(last.id, { fields: fileFields });
+    if (file.name === currentMonth + '.enc') {
+      check_(matches_(file, folder, job, currentMonth));
+      files.set(currentMonth, file);
+    }
+  }
   return files;
 }
 
 function save_(props, folder, job, month) {
   const snapshot = snapshot_(Number(props.getProperty('minimum') || 0));
-  const name = month + '.enc';
+  const name = month + '-' + Utilities.getUuid() + '.pending';
   const blob = Utilities.newBlob(JSON.stringify(snapshot), 'application/octet-stream', name);
   const bytes = blob.getBytes();
   const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)
@@ -159,10 +174,15 @@ function save_(props, folder, job, month) {
     appProperties: { diaryJob: job, month, digest }
   }, blob, { fields: 'id' });
   const file = Drive.Files.get(uploaded.id, { fields: fileFields });
-  check_(matches_(file, folder, job, month) && file.sha256Checksum === digest &&
+  check_(matches_(file, folder, job, month, name) && file.sha256Checksum === digest &&
     Number(file.size) === bytes.length);
+  // Record the ID before the rename in case Drive applies it but the response is lost.
+  props.setProperty('lastUpload', JSON.stringify({ month, id: uploaded.id }));
   props.setProperty('minimum', String(snapshot.entries.length));
-  return file;
+  const published = Drive.Files.update({ name: month + '.enc' }, uploaded.id, null, { fields: fileFields });
+  check_(matches_(published, folder, job, month) && published.sha256Checksum === digest &&
+    Number(published.size) === bytes.length);
+  return published;
 }
 
 function trim_(files, folder, job) {
@@ -178,7 +198,9 @@ function trim_(files, folder, job) {
 
 function run_(mode) {
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(1000)) return;
+  if (!lock.tryLock(1000)) {
+    throw new Error('Another diary backup operation is running. Wait for it to finish and try again.');
+  }
   let stage = 'account or permissions';
   let report;
   try {
@@ -209,7 +231,7 @@ function run_(mode) {
     stage = 'private backup folder';
     const folder = folder_(props, job);
     const month = Utilities.formatDate(new Date(), zone, 'yyyy-MM');
-    const files = managedFiles_(folder, job);
+    const files = managedFiles_(props, folder, job, month);
     check_(Array.from(files.keys()).every(m => m <= month));
     if (!files.has(month)) {
       stage = 'encrypted copy or Drive verification';
@@ -218,6 +240,8 @@ function run_(mode) {
     const current = files.get(month);
     const confirmed = Drive.Files.get(current.id, { fields: fileFields + ',createdTime' });
     check_(matches_(confirmed, folder, job, month) && confirmed.sha256Checksum === current.sha256Checksum);
+    // Adopt a verified file created before the script tracked upload IDs.
+    props.setProperty('lastUpload', JSON.stringify({ month, id: confirmed.id }));
     last = { timestampValue: confirmed.createdTime };
     stage = 'retention';
     trim_(files, folder, job);
@@ -225,6 +249,9 @@ function run_(mode) {
     report('active');
   } catch {
     // Trigger failure notices must never include server responses or diary contents.
+    if (mode === 'stop') {
+      throw new Error('Could not confirm the pause. Check the monthly trigger and run stop again in this project.');
+    }
     try { if (report) report('failed'); } catch {}
     throw new Error('Monthly diary backup needs attention. Check ' + stage + ' and run install again.');
   } finally {

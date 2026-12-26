@@ -37,13 +37,14 @@ function simulate() {
     const props = new Map();
     const triggers = [];
     const files = new Map();
-    const state = { month: "2025-01", triggers, files, writes: [], status: null, revision: 0 };
+    const state = { month: "2025-01", props, triggers, files, writes: [], status: null, revision: 0 };
     const response = (data, code = 200) => ({
         getResponseCode: () => code, getContentText: () => JSON.stringify(data),
     });
     const fetch = (url, options) => {
         const path = url.replace("https://firestore.googleapis.com/v1/" + root, "");
         if (options.method === "patch") {
+            if (state.reportUnavailable) throw new Error("offline");
             state.writes.push(path);
             state.status = JSON.parse(options.payload).fields;
             return response({ fields: state.status });
@@ -76,8 +77,13 @@ function simulate() {
             return file;
         },
         get: id => files.get(id),
-        list: () => ({ files: Array.from(files.values()) }),
-        update: (data, id) => Object.assign(files.get(id), data),
+        list: () => ({ files: state.delayedListing ? [] : Array.from(files.values()) }),
+        update(data, id) {
+            if (data.name && state.renameFailure) throw new Error("interrupted");
+            const file = Object.assign(files.get(id), data);
+            if (data.name && state.lostResponse) throw new Error("interrupted after rename");
+            return file;
+        },
     } };
     const ScriptApp = {
         AuthMode: { FULL: "FULL" },
@@ -104,7 +110,7 @@ function simulate() {
         PropertiesService: { getScriptProperties: () => ({
             getProperty: k => props.get(k), setProperty: (k, v) => props.set(k, v),
         }) },
-        LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+        LockService: { getScriptLock: () => ({ tryLock: () => !state.busy, releaseLock() {} }) },
         Utilities: {
             getUuid: () => "test-job", formatDate: () => state.month,
             newBlob: text => ({ getBytes: () => Buffer.from(text) }),
@@ -153,7 +159,78 @@ test("installation creates one monthly trigger, a restorable file and only a sta
     expect(copies()).toHaveLength(1);
 });
 
-test.each(["badHash", "stale", "extra", "partial"])("fails closed on %s and keeps the previous success", flag => {
+test.each(["stop", "install", "monthlyBackup"])("a busy script reports %s could not run", (mode) => {
+    const { api, state, copies } = simulate();
+    api.install();
+    state.busy = true;
+    state.month = "2025-02";
+    expect(api[mode]).toThrow(/running/);
+    expect(state.writes).toHaveLength(1);
+    expect(state.triggers).toHaveLength(1);
+    expect(copies()).toHaveLength(1);
+    state.busy = false;
+    api.stop();
+    expect(state.triggers).toHaveLength(0);
+    expect(state.status.state.stringValue).toBe("stopped");
+});
+
+test("a changed file under this month's final name blocks a duplicate without altering it", () => {
+    const { api, state, copies } = simulate();
+    api.install();
+    const original = copies()[0];
+    original.sha256Checksum = "changed";
+    expect(api.install).toThrow(/needs attention/);
+    expect(state.status.state.stringValue).toBe("failed");
+    expect(copies()).toEqual([original]);
+    expect(original.name).toBe("2025-01.enc");
+    original.name = "preserved-original.enc";
+    api.install();
+    expect(copies().map(f => f.name)).toEqual(["preserved-original.enc", "2025-01.enc"]);
+    expect(original.sha256Checksum).toBe("changed");
+});
+
+test("updating an installed script reuses the previous verified monthly file", () => {
+    const { api, state, copies } = simulate();
+    api.install();
+    const [original] = copies();
+    state.props.delete("lastUpload");
+    api.install();
+    state.delayedListing = true;
+    api.install();
+    expect(copies()).toEqual([original]);
+    expect(state.triggers).toHaveLength(1);
+});
+
+test("retrying a pause after a failed status write never re-enables the trigger", () => {
+    const { api, state, copies } = simulate();
+    api.install();
+    state.reportUnavailable = true;
+    expect(api.stop).toThrow(/run stop again/);
+    expect(state.triggers).toHaveLength(0);
+    state.reportUnavailable = false;
+    api.stop();
+    expect(state.status.state.stringValue).toBe("stopped");
+    expect(state.triggers).toHaveLength(0);
+    expect(copies()).toHaveLength(1);
+});
+
+test.each([true, false])("a delayed listing cannot duplicate the verified backup (lost response %s)", (lost) => {
+    const { api, state, copies } = simulate();
+    state.lostResponse = lost;
+    if (lost) expect(api.install).toThrow(/needs attention/);
+    else api.install();
+    state.lostResponse = false;
+    state.delayedListing = true;
+    api.install();
+    expect(copies().map(file => file.name)).toEqual(["2025-01.enc"]);
+    expect(state.status.state.stringValue).toBe("active");
+    state.delayedListing = false;
+    state.month = "2025-02";
+    api.monthlyBackup();
+    expect(copies().map(file => file.name)).toEqual(["2025-01.enc", "2025-02.enc"]);
+});
+
+test.each(["badHash", "renameFailure", "stale", "extra", "partial"])("fails closed on %s and keeps the previous success", flag => {
     const { api, state, copies } = simulate();
     api.install();
     state.month = "2025-02";
@@ -162,10 +239,14 @@ test.each(["badHash", "stale", "extra", "partial"])("fails closed on %s and keep
     expect(state.status.state.stringValue).toBe("failed");
     expect(state.status.lastSuccess.timestampValue).toBe("2025-01-01T08:00:00Z");
     expect(copies()[0].name).toBe("2025-01.enc");
-    expect(copies()).toHaveLength(flag === "badHash" ? 2 : 1);
+    const pending = flag === "badHash" || flag === "renameFailure";
+    expect(copies()).toHaveLength(pending ? 2 : 1);
+    if (pending) expect(copies()[1].name).toMatch(/\.pending$/);
     state[flag] = false;
     api.install();
     expect(state.triggers).toHaveLength(1);
+    expect(copies().filter(file => file.name === "2025-02.enc")).toHaveLength(1);
+    if (pending) expect(copies()[1].name).toMatch(/\.pending$/);
     expect(state.status.lastSuccess.timestampValue).toBe("2025-02-01T08:00:00Z");
 });
 
