@@ -1,0 +1,61 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owner(uid) {
+      return request.auth != null &&
+        request.auth.uid == uid &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'g.gatenashvili@gmail.com' &&
+        request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    function box(value, length) {
+      return value is map && value.keys().hasOnly(['iv', 'data']) &&
+        value.iv is string && value.iv.size() == 16 &&
+        value.data is string && value.data.size() == length;
+    }
+
+    function header(d) {
+      return d.keys().hasOnly(['version', 'id', 'archive', 'passwordWrappedKey', 'recoveryWrappedKey', 'proof']) &&
+        d.version == 1 && d.id is string && d.id.size() == 24 &&
+        d.archive is string && d.archive.matches('[a-zA-Z0-9]{20}') &&
+        d.passwordWrappedKey is map && d.passwordWrappedKey.keys().hasOnly(['iv', 'data', 'salt']) &&
+        d.passwordWrappedKey.salt is string && d.passwordWrappedKey.salt.size() == 24 &&
+        d.passwordWrappedKey.iv is string && d.passwordWrappedKey.iv.size() == 16 &&
+        d.passwordWrappedKey.data is string && d.passwordWrappedKey.data.size() == 64 &&
+        box(d.recoveryWrappedKey, 64) && box(d.proof, 24);
+    }
+
+    match /vaults/{uid} {
+      allow get: if owner(uid);
+      // The private scheduler reports its status via IAM. No client may set it.
+      match /backupStatus/monthly {
+        allow get: if owner(uid);
+      }
+      allow create: if owner(uid) && header(request.resource.data);
+      allow update: if owner(uid) && header(request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['proof', 'passwordWrappedKey']) &&
+        request.resource.data.proof != resource.data.proof;
+
+      match /archives/{archive}/days/{day} {
+        function validEntry(d) {
+          return d.keys().hasOnly(['day', 'iv', 'data']) &&
+            d.day is int && string(d.day) == day &&
+            d.iv is string && d.iv.size() == 16 &&
+            d.data is string && d.data.size() >= 24;
+        }
+        function publishedTogether() {
+          let path = /databases/$(database)/documents/vaults/$(uid);
+          return get(path).data.archive == archive &&
+            getAfter(path).data.proof != get(path).data.proof;
+        }
+        allow read: if owner(uid);
+        // Initial copies stage under a fresh archive ID before publishing the header.
+        allow create: if owner(uid) && validEntry(request.resource.data) &&
+          (!exists(/databases/$(database)/documents/vaults/$(uid)) || publishedTogether());
+        allow update: if owner(uid) && validEntry(request.resource.data) && publishedTogether();
+      }
+    }
+    // No deletes, collection listing of vaults, or access to legacy /days.
+  }
+}

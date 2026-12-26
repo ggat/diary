@@ -1,0 +1,70 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function verifiedOwner() {
+      return request.auth != null &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'g.gatenashvili@gmail.com' &&
+        request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    function box(value, length) {
+      return value is map && value.keys().hasOnly(['iv', 'data']) &&
+        value.iv is string && value.iv.size() == 16 &&
+        value.data is string && value.data.size() == length;
+    }
+
+    function header(d) {
+      return d.keys().hasOnly(['version', 'id', 'archive', 'passwordWrappedKey', 'recoveryWrappedKey', 'proof']) &&
+        d.version == 1 && d.id is string && d.id.size() == 24 &&
+        d.archive is string && d.archive.matches('[a-zA-Z0-9]{20}') &&
+        d.passwordWrappedKey is map && d.passwordWrappedKey.keys().hasOnly(['iv', 'data', 'salt']) &&
+        d.passwordWrappedKey.salt is string && d.passwordWrappedKey.salt.size() == 24 &&
+        d.passwordWrappedKey.iv is string && d.passwordWrappedKey.iv.size() == 16 &&
+        d.passwordWrappedKey.data is string && d.passwordWrappedKey.data.size() == 64 &&
+        box(d.recoveryWrappedKey, 64) && box(d.proof, 24);
+    }
+
+    function frozen() {
+      return exists(/databases/$(database)/documents/diaryMigration/state);
+    }
+
+    match /days/{day} {
+      allow read: if verifiedOwner();
+      allow create, update: if verifiedOwner() &&
+        !existsAfter(/databases/$(database)/documents/diaryMigration/state);
+    }
+
+    match /diaryMigration/state {
+      allow get: if verifiedOwner();
+      allow create: if verifiedOwner() &&
+        request.resource.data.keys().hasOnly(['uid', 'frozen']) &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.frozen == true;
+    }
+
+    match /vaults/{uid} {
+      function owner() {
+        return verifiedOwner() && request.auth.uid == uid;
+      }
+      function copying() {
+        return owner() && frozen() &&
+          get(/databases/$(database)/documents/diaryMigration/state).data.uid == uid;
+      }
+      allow get: if owner();
+      allow create: if copying() && header(request.resource.data);
+
+      match /archives/{archive}/days/{day} {
+        allow read: if owner();
+        allow create: if copying() &&
+          !existsAfter(/databases/$(database)/documents/vaults/$(uid)) &&
+          archive.matches('[a-zA-Z0-9]{20}') &&
+          request.resource.data.keys().hasOnly(['day', 'iv', 'data']) &&
+          request.resource.data.day is int && string(request.resource.data.day) == day &&
+          request.resource.data.iv is string && request.resource.data.iv.size() == 16 &&
+          request.resource.data.data is string && request.resource.data.data.size() >= 24;
+      }
+    }
+    // The migration can never delete a document or replace an encrypted copy.
+  }
+}

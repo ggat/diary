@@ -8,6 +8,8 @@
     "@testing-library/user-event": "^13.5.0",
     "firebase": "^9.15.0",
     "firebaseui": "^6.0.2",
+    "hash-wasm": "4.12.0",
+    "idb": "7.0.1",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-scripts": "5.0.1",
@@ -17,10 +19,20 @@
   },
   "scripts": {
     "start": "react-scripts start",
-    "build": "react-scripts build",
+    "build": "npm run build:encrypted",
     "test": "react-scripts test",
     "eject": "react-scripts eject",
-    "deploy": "npm run build && firebase deploy"
+    "deploy": "npm run build && firebase deploy --only hosting --project diary-4c95d",
+    "start:private": "REACT_APP_PRIVATE_PREVIEW=true HOST=127.0.0.1 PORT=3100 react-scripts start",
+    "emulator": "firebase emulators:start --config firebase.encrypted.json --only firestore --project demo-diary",
+    "test:firestore": "firebase emulators:exec --config firebase.encrypted.json --only firestore --project demo-diary-tests \"react-scripts test --watchman=false --watchAll=false --runInBand firestoreStore.test.js\"",
+    "start:emulator": "REACT_APP_DIARY_EMULATOR=true HOST=127.0.0.1 PORT=3101 react-scripts start",
+    "build:encrypted": "REACT_APP_ENCRYPTED_DIARY=true REACT_APP_BACKUP_ONLY=false REACT_APP_MIGRATION_ONLY=false GENERATE_SOURCEMAP=false BUILD_PATH=build-encrypted react-scripts build",
+    "build:backup": "REACT_APP_BACKUP_ONLY=true GENERATE_SOURCEMAP=false BUILD_PATH=build-backup react-scripts build",
+    "start:backup": "npm run build:backup && node scripts/serve-backup.cjs",
+    "test:migration": "firebase emulators:exec --config firebase.migration.json --only firestore --project demo-diary-migration \"react-scripts test --watchman=false --watchAll=false --runInBand src/migration/copy.test.js\"",
+    "build:migration": "REACT_APP_MIGRATION_ONLY=true GENERATE_SOURCEMAP=false BUILD_PATH=build-migration react-scripts build",
+    "start:migration": "npm run build:migration && node scripts/serve-backup.cjs --migration"
   },
   "eslintConfig": {
     "extends": [
@@ -39,5 +51,9 @@
       "last 1 firefox version",
       "last 1 safari version"
     ]
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "2.0.7",
+    "fake-indexeddb": "6.0.0"
   }
 }
